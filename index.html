@@ -1,0 +1,434 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>果蠅即時計數</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="theme-color" content="#101413">
+<style>
+/* Layout: full-screen camera canvas, count readout on top, controls docked at the bottom */
+:root {
+  --bg: #101413;
+  --panel: #1a201e;
+  --line: #2c3532;
+  --fg: #eef3f0;
+  --muted: #93a39c;
+  --one: #5fe08a;      /* single fly */
+  --many: #ffb547;     /* merged cluster */
+  --manual: #5cc8ff;   /* added by hand */
+  --off: #7c8783;      /* removed */
+  --font: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --num: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, monospace;
+  color-scheme: dark;
+}
+html, body { height: 100%; }
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--fg); font-family: var(--font);
+  display: flex; flex-direction: column; overflow: hidden;
+  -webkit-tap-highlight-color: transparent;
+}
+header {
+  display: flex; align-items: flex-end; justify-content: space-between; gap: 12px;
+  padding-block: calc(10px + env(safe-area-inset-top, 0px)) 10px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  border-bottom: 1px solid var(--line);
+}
+.count { display: flex; align-items: baseline; gap: 8px; }
+.count b { font: 700 3rem/1 var(--num); font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+.count span { font-size: 1rem; color: var(--muted); }
+.status { text-align: right; font-size: 0.8rem; color: var(--muted); line-height: 1.4; min-width: 0; }
+.status strong { color: var(--fg); font-weight: 600; }
+.legend { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; margin-top: 2px; }
+.legend i { display: inline-block; width: 9px; height: 9px; border: 2px solid; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+main { flex: 1; position: relative; min-height: 0; }
+canvas#view { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: manipulation; }
+.notice {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  width: min(88%, 380px); text-align: center; color: var(--muted); line-height: 1.6;
+}
+.notice b { color: var(--fg); display: block; font-size: 1.05rem; margin-bottom: 6px; }
+footer {
+  background: var(--panel); border-top: 1px solid var(--line);
+  padding-block: 10px calc(12px + env(safe-area-inset-bottom, 0px));
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: flex; flex-direction: column; gap: 10px;
+}
+.slider { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 10px; font-size: 0.85rem; color: var(--muted); }
+.slider output { font-family: var(--num); color: var(--fg); min-width: 2.5ch; text-align: right; }
+input[type=range] { width: 100%; accent-color: var(--one); }
+.buttons { display: grid; grid-template-columns: 1fr 1.4fr 1fr; gap: 10px; }
+button, label.btn {
+  appearance: none; border: 1px solid var(--line); background: #242b29; color: var(--fg);
+  font: 600 0.95rem var(--font); border-radius: 12px; padding: 12px 8px; text-align: center;
+  cursor: pointer; user-select: none;
+}
+button.primary { background: var(--one); color: #08200f; border-color: var(--one); }
+button.primary.frozen { background: var(--many); border-color: var(--many); color: #2a1a00; }
+button:disabled { opacity: 0.4; }
+button:focus-visible, label.btn:focus-within { outline: 2px solid var(--manual); outline-offset: 2px; }
+#file { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.hint { font-size: 0.75rem; color: var(--muted); text-align: center; }
+</style>
+</head>
+<body>
+<header>
+  <div class="count" aria-live="polite"><b id="count">–</b><span>隻</span></div>
+  <div class="status">
+    <div id="mode"><strong>準備中</strong></div>
+    <div class="legend">
+      <span><i style="border-color:var(--one)"></i>1 隻</span>
+      <span><i style="border-color:var(--many)"></i>多隻重疊</span>
+      <span><i style="border-color:var(--manual)"></i>手動</span>
+    </div>
+  </div>
+</header>
+<main>
+  <canvas id="view"></canvas>
+  <div class="notice" id="notice"><b>正在開啟相機…</b>請允許使用相機。把果蠅放在白紙上，讓整群都在畫面內。</div>
+</main>
+<footer>
+  <div class="slider">
+    <label for="sens">靈敏度</label>
+    <input id="sens" type="range" min="1" max="10" step="1" value="6">
+    <output id="sensVal" for="sens">6</output>
+  </div>
+  <div class="buttons">
+    <label class="btn" for="file">照片<input id="file" type="file" accept="image/*"></label>
+    <button id="freeze" class="primary" disabled>凍結畫面</button>
+    <button id="live" disabled>即時相機</button>
+  </div>
+  <div class="hint" id="hint">凍結後：點方框可刪除，點空白處可補一隻</div>
+</footer>
+
+<script>
+// ===== DETECTOR START =====
+// Finds dark blobs (fly bodies) on a light paper background.
+// rgba: Uint8ClampedArray, w/h: size, thresh: how much darker than local paper (0-255).
+function detectFlies(rgba, w, h, thresh) {
+  const n = w * h;
+  const g = new Uint8Array(n);
+  for (let i = 0, j = 0; i < n; i++, j += 4) g[i] = (rgba[j] * 77 + rgba[j + 1] * 150 + rgba[j + 2] * 29) >> 8;
+
+  // 1. Local paper brightness: 60th percentile per block, 3x3 median across blocks, bilinear upsample.
+  const bs = Math.max(8, Math.round(Math.max(w, h) / 24));
+  const gw = Math.ceil(w / bs), gh = Math.ceil(h / bs);
+  const grid = new Float32Array(gw * gh);
+  const hist = new Uint32Array(256);
+  for (let by = 0; by < gh; by++) for (let bx = 0; bx < gw; bx++) {
+    hist.fill(0); let cnt = 0;
+    const y1 = Math.min(h, (by + 1) * bs), x1 = Math.min(w, (bx + 1) * bs);
+    for (let y = by * bs; y < y1; y += 2) for (let x = bx * bs; x < x1; x += 2) { hist[g[y * w + x]]++; cnt++; }
+    let target = cnt * 0.6, acc = 0, v = 0;
+    for (; v < 256; v++) { acc += hist[v]; if (acc >= target) break; }
+    grid[by * gw + bx] = v;
+  }
+  const grid2 = new Float32Array(gw * gh), tmp = [];
+  for (let by = 0; by < gh; by++) for (let bx = 0; bx < gw; bx++) {
+    tmp.length = 0;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const yy = by + dy, xx = bx + dx;
+      if (yy >= 0 && yy < gh && xx >= 0 && xx < gw) tmp.push(grid[yy * gw + xx]);
+    }
+    tmp.sort((a, b) => a - b);
+    grid2[by * gw + bx] = tmp[tmp.length >> 1];
+  }
+  const mask = new Uint8Array(n), dark = new Int16Array(n);
+  for (let y = 0; y < h; y++) {
+    let fy = (y + 0.5) / bs - 0.5; fy = fy < 0 ? 0 : fy > gh - 1 ? gh - 1 : fy;
+    const y0 = Math.floor(fy), y1 = Math.min(gh - 1, y0 + 1), ty = fy - y0;
+    for (let x = 0; x < w; x++) {
+      let fx = (x + 0.5) / bs - 0.5; fx = fx < 0 ? 0 : fx > gw - 1 ? gw - 1 : fx;
+      const x0 = Math.floor(fx), x1 = Math.min(gw - 1, x0 + 1), tx = fx - x0;
+      const top = grid2[y0 * gw + x0] * (1 - tx) + grid2[y0 * gw + x1] * tx;
+      const bot = grid2[y1 * gw + x0] * (1 - tx) + grid2[y1 * gw + x1] * tx;
+      const bg = top * (1 - ty) + bot * ty;
+      const dv = bg - g[y * w + x];
+      dark[y * w + x] = dv;
+      mask[y * w + x] = dv > thresh ? 1 : 0;
+    }
+  }
+
+  // 2. Morphology: open 3x3 (drop specks), then close 3x3 (fill bodies).
+  const t1 = new Uint8Array(n), t2 = new Uint8Array(n);
+  const morph = (src, dst, isMax) => {
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = y * w + x, a = src[i], l = x > 0 ? src[i - 1] : a, r = x < w - 1 ? src[i + 1] : a;
+      t1[i] = isMax ? (a | l | r) : (a & l & r);
+    }
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = y * w + x, a = t1[i], u = y > 0 ? t1[i - w] : a, d = y < h - 1 ? t1[i + w] : a;
+      dst[i] = isMax ? (a | u | d) : (a & u & d);
+    }
+  };
+  morph(mask, t2, false); morph(t2, mask, true);   // open
+  morph(mask, t2, true);  morph(t2, mask, false);  // close
+
+  // 3. Connected components (8-connected, union-find).
+  const lab = new Int32Array(n), parent = [0];
+  const find = a => { while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a]; } return a; };
+  const unite = (a, b) => { a = find(a); b = find(b); if (a !== b) parent[Math.max(a, b)] = Math.min(a, b); };
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x; if (!mask[i]) continue;
+    let m = 0;
+    const nb = [x > 0 ? i - 1 : -1, y > 0 && x > 0 ? i - w - 1 : -1, y > 0 ? i - w : -1, y > 0 && x < w - 1 ? i - w + 1 : -1];
+    for (const k of nb) if (k >= 0 && lab[k]) { if (!m) m = lab[k]; else unite(m, lab[k]); }
+    if (!m) { m = parent.length; parent.push(m); }
+    lab[i] = m;
+  }
+  const stats = new Map();
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x; if (!lab[i]) continue;
+    const r = find(lab[i]);
+    let s = stats.get(r);
+    if (!s) { s = { area: 0, x0: x, y0: y, x1: x, y1: y, peak: 0 }; stats.set(r, s); }
+    s.area++; if (dark[i] > s.peak) s.peak = dark[i]; if (x < s.x0) s.x0 = x; if (x > s.x1) s.x1 = x; if (y < s.y0) s.y0 = y; if (y > s.y1) s.y1 = y;
+  }
+
+  // 4. Filter: ignore anything touching the frame edge (table, paper edge) and specks; size by median.
+  const minAbs = Math.max(6, n * 2.5e-5);
+  let comps = [...stats.values()].filter(s =>
+    s.area >= minAbs && s.x0 > 1 && s.y0 > 1 && s.x1 < w - 2 && s.y1 < h - 2);
+  if (!comps.length) return { count: 0, boxes: [], unit: 0 };
+  const med0 = median(comps.map(s => s.area));
+  // Fly bodies are much darker at their core than soft shadows (paper fold, table edge).
+  const peak0 = median(comps.map(s => s.peak));
+  comps = comps.filter(s => s.area >= 0.35 * med0 && s.area <= 10 * med0 && s.peak >= 0.6 * peak0);
+  if (!comps.length) return { count: 0, boxes: [], unit: 0 };
+  const unit = median(comps.map(s => s.area));
+  let count = 0;
+  const boxes = comps.map(s => {
+    const k = s.area > 1.6 * unit ? Math.max(2, Math.round(s.area / unit)) : 1;
+    count += k;
+    return { x: s.x0, y: s.y0, w: s.x1 - s.x0 + 1, h: s.y1 - s.y0 + 1, n: k, peak: s.peak };
+  });
+  return { count, boxes, unit };
+}
+function median(a) { const s = [...a].sort((p, q) => p - q); return s[s.length >> 1]; }
+// Slider 1-10 -> darkness threshold. Higher sensitivity = lower threshold.
+function sensToThresh(s) { return 70 - s * 5; }
+// ===== DETECTOR END =====
+
+(() => {
+  const $ = id => document.getElementById(id);
+  const view = $("view"), ctx = view.getContext("2d");
+  const work = document.createElement("canvas"), wctx = work.getContext("2d", { willReadFrequently: true });
+  const video = document.createElement("video");
+  video.playsInline = true; video.muted = true; video.setAttribute("playsinline", "");
+
+  const LIVE_W = 480, PHOTO_W = 1100;
+  let state = "starting";      // starting | live | frozen | nocam
+  let stream = null, busy = false, lastRes = null, history = [];
+  let frozen = null;           // { img: canvas, w, h, boxes:[{...,off}], manual:[{x,y}] }
+  let fit = { ox: 0, oy: 0, s: 1 };
+  let wakeLock = null;
+
+  const sens = $("sens");
+  try { const v = localStorage.getItem("flySens"); if (v) sens.value = v; } catch (e) {}
+  $("sensVal").textContent = sens.value;
+  sens.addEventListener("input", () => {
+    $("sensVal").textContent = sens.value;
+    try { localStorage.setItem("flySens", sens.value); } catch (e) {}
+    history = [];
+    if (state === "frozen" && frozen) { redetectFrozen(); }
+  });
+
+  function setMode(html) { $("mode").innerHTML = html; }
+  function showNotice(title, text) {
+    const n = $("notice");
+    if (!title) { n.hidden = true; return; }
+    n.hidden = false; n.innerHTML = "";
+    const b = document.createElement("b"); b.textContent = title; n.append(b, document.createTextNode(text));
+  }
+
+  function resize() {
+    const r = view.getBoundingClientRect(), d = window.devicePixelRatio || 1;
+    view.width = Math.round(r.width * d); view.height = Math.round(r.height * d);
+    draw();
+  }
+  window.addEventListener("resize", resize);
+
+  function computeFit(sw, sh) {
+    const s = Math.min(view.width / sw, view.height / sh);
+    fit = { s, ox: (view.width - sw * s) / 2, oy: (view.height - sh * s) / 2 };
+  }
+
+  function drawBoxes(boxes, manual, scale) {
+    const d = window.devicePixelRatio || 1;
+    ctx.lineWidth = 2 * d;
+    ctx.font = `700 ${13 * d}px ui-monospace, Menlo, monospace`;
+    const pad = 3 * d;
+    for (const b of boxes) {
+      const x = fit.ox + b.x * scale * fit.s - pad, y = fit.oy + b.y * scale * fit.s - pad;
+      const w = b.w * scale * fit.s + pad * 2, h = b.h * scale * fit.s + pad * 2;
+      const color = b.off ? cssVar("--off") : b.n > 1 ? cssVar("--many") : cssVar("--one");
+      ctx.strokeStyle = color;
+      ctx.setLineDash(b.off ? [4 * d, 4 * d] : []);
+      ctx.strokeRect(x, y, w, h);
+      if (b.n > 1 && !b.off) {
+        ctx.fillStyle = color; ctx.fillRect(x, y - 16 * d, 18 * d, 16 * d);
+        ctx.fillStyle = "#1a1200"; ctx.fillText(String(b.n), x + 4 * d, y - 3 * d);
+      }
+    }
+    ctx.setLineDash([]);
+    for (const m of manual || []) {
+      const x = fit.ox + m.x * fit.s, y = fit.oy + m.y * fit.s;
+      ctx.strokeStyle = cssVar("--manual");
+      ctx.beginPath(); ctx.arc(x, y, 12 * d, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(x - 6 * d, y); ctx.lineTo(x + 6 * d, y); ctx.moveTo(x, y - 6 * d); ctx.lineTo(x, y + 6 * d); ctx.stroke();
+    }
+  }
+  const cssCache = {};
+  function cssVar(n) { return cssCache[n] || (cssCache[n] = getComputedStyle(document.documentElement).getPropertyValue(n).trim()); }
+
+  function draw() {
+    ctx.fillStyle = cssVar("--bg"); ctx.fillRect(0, 0, view.width, view.height);
+    if (state === "live" && video.videoWidth) {
+      computeFit(video.videoWidth, video.videoHeight);
+      ctx.drawImage(video, fit.ox, fit.oy, video.videoWidth * fit.s, video.videoHeight * fit.s);
+      if (lastRes) drawBoxes(lastRes.boxes, null, video.videoWidth / work.width);
+    } else if (state === "frozen" && frozen) {
+      computeFit(frozen.img.width, frozen.img.height);
+      ctx.drawImage(frozen.img, fit.ox, fit.oy, frozen.img.width * fit.s, frozen.img.height * fit.s);
+      drawBoxes(frozen.boxes, frozen.manual, frozen.img.width / frozen.w);
+    }
+  }
+
+  function analyze(source, sw, sh, maxW) {
+    const sc = Math.min(1, maxW / sw);
+    work.width = Math.round(sw * sc); work.height = Math.round(sh * sc);
+    wctx.drawImage(source, 0, 0, work.width, work.height);
+    const data = wctx.getImageData(0, 0, work.width, work.height).data;
+    return detectFlies(data, work.width, work.height, sensToThresh(+sens.value));
+  }
+
+  function loop() {
+    if (state !== "live") return;
+    if (video.readyState >= 2 && !busy) {
+      busy = true;
+      lastRes = analyze(video, video.videoWidth, video.videoHeight, LIVE_W);
+      history.push(lastRes.count); if (history.length > 9) history.shift();
+      $("count").textContent = median(history);
+      busy = false;
+    }
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  function frozenCount() {
+    if (!frozen) return 0;
+    return frozen.boxes.reduce((a, b) => a + (b.off ? 0 : b.n), 0) + frozen.manual.length;
+  }
+  function updateFrozen() {
+    $("count").textContent = frozenCount();
+    const edits = frozen.boxes.filter(b => b.off).length + frozen.manual.length;
+    setMode(`<strong>已凍結</strong>${edits ? ` · 手動修正 ${edits} 處` : " · 可點選修正"}`);
+    draw();
+  }
+  function freezeFrom(source, sw, sh, label) {
+    const img = document.createElement("canvas");
+    const sc = Math.min(1, 1600 / sw);
+    img.width = Math.round(sw * sc); img.height = Math.round(sh * sc);
+    img.getContext("2d").drawImage(source, 0, 0, img.width, img.height);
+    frozen = { img, w: 0, h: 0, boxes: [], manual: [], label };
+    redetectFrozen();
+    state = "frozen";
+    $("freeze").textContent = "繼續即時";
+    $("freeze").classList.add("frozen");
+    $("freeze").disabled = !stream;
+    $("hint").hidden = false;
+    showNotice(null);
+    updateFrozen();
+  }
+  function redetectFrozen() {
+    const res = analyze(frozen.img, frozen.img.width, frozen.img.height, PHOTO_W);
+    frozen.w = work.width; frozen.h = work.height;
+    frozen.boxes = res.boxes.map(b => ({ ...b, off: false }));
+    if (state === "frozen") updateFrozen();
+  }
+
+  view.addEventListener("click", e => {
+    if (state !== "frozen" || !frozen) return;
+    const r = view.getBoundingClientRect(), d = window.devicePixelRatio || 1;
+    const px = (e.clientX - r.left) * d, py = (e.clientY - r.top) * d;
+    const ix = (px - fit.ox) / fit.s, iy = (py - fit.oy) / fit.s;     // image-canvas coords
+    if (ix < 0 || iy < 0 || ix > frozen.img.width || iy > frozen.img.height) return;
+    const tol = 12 * d / fit.s;
+    const mi = frozen.manual.findIndex(m => Math.hypot(m.x - ix, m.y - iy) < tol * 1.2);
+    if (mi >= 0) { frozen.manual.splice(mi, 1); return updateFrozen(); }
+    const k = frozen.img.width / frozen.w;
+    const hit = frozen.boxes.find(b => ix >= b.x * k - tol && ix <= (b.x + b.w) * k + tol && iy >= b.y * k - tol && iy <= (b.y + b.h) * k + tol);
+    if (hit) hit.off = !hit.off; else frozen.manual.push({ x: ix, y: iy });
+    updateFrozen();
+  });
+
+  $("freeze").addEventListener("click", () => {
+    if (state === "live") freezeFrom(video, video.videoWidth, video.videoHeight);
+    else if (state === "frozen" && stream) goLive();
+  });
+  $("live").addEventListener("click", () => { if (stream) goLive(); else startCamera(); });
+
+  $("file").addEventListener("change", e => {
+    const f = e.target.files && e.target.files[0]; e.target.value = "";
+    if (!f) return;
+    const url = URL.createObjectURL(f), im = new Image();
+    im.onload = () => { freezeFrom(im, im.naturalWidth, im.naturalHeight); URL.revokeObjectURL(url); };
+    im.onerror = () => { showNotice("無法讀取這張照片", "請換一張 JPG 或 PNG 照片再試一次。"); URL.revokeObjectURL(url); };
+    im.src = url;
+  });
+
+  function goLive() {
+    state = "live"; frozen = null; history = []; lastRes = null;
+    $("freeze").textContent = "凍結畫面"; $("freeze").classList.remove("frozen"); $("freeze").disabled = false;
+    $("hint").hidden = true;
+    setMode("<strong>即時偵測</strong> · 數字為近 9 幀中位數");
+    showNotice(null);
+    requestWake();
+    requestAnimationFrame(loop);
+  }
+
+  async function requestWake() {
+    try { if ("wakeLock" in navigator && !wakeLock) { wakeLock = await navigator.wakeLock.request("screen"); wakeLock.addEventListener("release", () => { wakeLock = null; }); } } catch (e) {}
+  }
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && state === "live") requestWake(); });
+
+  async function startCamera() {
+    state = "starting";
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return noCamera("這個環境不支援相機（需要 https 網址）。");
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+      });
+      video.srcObject = stream;
+      await video.play();
+      $("live").textContent = "即時相機";
+      $("live").disabled = true;
+      goLive();
+    } catch (err) {
+      noCamera(err && err.name === "NotAllowedError" ? "相機權限被拒絕。可到瀏覽器設定允許相機，或改用照片。" : "無法開啟相機。可以改用下方的「照片」按鈕拍照或選照片。");
+    }
+  }
+  function noCamera(msg) {
+    state = frozen ? "frozen" : "nocam";
+    stream = null;
+    $("live").disabled = false; $("live").textContent = "重試相機";
+    $("freeze").disabled = true;
+    if (!frozen) {
+      $("count").textContent = "–";
+      setMode("<strong>照片模式</strong>");
+      showNotice("即時相機無法使用", msg);
+      $("hint").hidden = true;
+    }
+  }
+
+  $("hint").hidden = true;
+  resize();
+  startCamera();
+})();
+</script>
+</body>
+</html>
